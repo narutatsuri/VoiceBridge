@@ -97,9 +97,13 @@ final class VoiceStore {
     }
 
     private func deliver(_ text: String) {
+        // Read before posting, so the confirmation names where it actually went —
+        // the fastest way to notice it landed somewhere unexpected.
+        let destination = Prefs.target == .iterm ? "iTerm2" : Delivery.frontmostAppName
         do {
             try Delivery.send(text, submit: Prefs.autoSubmit)
-            HUD.shared.show(.init(symbol: "checkmark.circle.fill", text: text,
+            HUD.shared.show(.init(symbol: "checkmark.circle.fill",
+                                  text: "→ \(destination)  ·  \(text)",
                                   tint: .green, level: nil), hideAfter: 1.8)
         } catch let e as VBError {
             // Never lose the words — park them somewhere recoverable.

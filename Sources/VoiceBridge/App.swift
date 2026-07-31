@@ -27,7 +27,18 @@ enum Main {
             exit(0)
         }
         if args.contains("--selftest") { selfTest() }
+        if let i = args.firstIndex(of: "--target"), i + 1 < args.count {
+            guard let t = DeliveryTarget(rawValue: args[i + 1]) else {
+                print("unknown target '\(args[i + 1])' — expected: \(DeliveryTarget.allCases.map(\.rawValue).joined(separator: ", "))")
+                exit(1)
+            }
+            Prefs.target = t
+            print("delivery target set to '\(t.rawValue)'")
+            exit(0)
+        }
         if args.contains("--status") {
+            print("delivery target:       \(Prefs.target.rawValue)")
+            print("press return for me:   \(Prefs.autoSubmit)")
             print("accessibility trusted: \(AXIsProcessTrusted())")
             print("login item status:     \(SMAppService.mainApp.status.rawValue)")
             print("model:                 \(Config.modelURL.path)")

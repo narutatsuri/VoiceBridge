@@ -46,8 +46,8 @@ cat > "$BUNDLE/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>$APP</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.1.0</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <!-- Both prompts are required: one to record, one to drive iTerm2. -->
@@ -59,8 +59,20 @@ cat > "$BUNDLE/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "==> Signing (ad-hoc)"
-codesign --force --sign - "$BUNDLE" >/dev/null 2>&1
+# A fixed certificate gives a designated requirement of
+#   identifier "local.voicebridge" and certificate root = H"..."
+# which survives rebuilds, so the Accessibility grant is not invalidated every
+# time. Ad-hoc signing keys TCC to the binary hash instead, which is why this app
+# kept losing its permission. Run Tools/make-signing-identity.sh to create it.
+IDENTITY="VoiceBridge Local Signing"
+if security find-identity -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
+  echo "==> Signing with '$IDENTITY' (stable — TCC grant survives)"
+  codesign --force --sign "$IDENTITY" --identifier local.voicebridge "$BUNDLE" 2>&1 | grep -v "replacing existing" || true
+else
+  echo "==> Signing (ad-hoc) — WARNING: this invalidates the Accessibility grant."
+  echo "    Run Tools/make-signing-identity.sh to stop that happening."
+  codesign --force --sign - "$BUNDLE" >/dev/null 2>&1
+fi
 
 echo "==> Installing to /Applications"
 pkill -x "$APP" 2>/dev/null || true

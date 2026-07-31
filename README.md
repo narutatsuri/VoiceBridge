@@ -34,26 +34,37 @@ brew install whisper-cpp     # provides whisper-cli
 The model (`ggml-small.en.bin`, 465 MB) lives in
 `~/Library/Application Support/VoiceBridge/`, never in the repo.
 
-## ⚠️ Rebuilding breaks the Accessibility grant — read this first
+## Signing — why it is not ad-hoc
 
-The app is **ad-hoc signed**, so its designated requirement is a bare
-`cdhash H"…"` of the binary. Every rebuild produces a new hash, TCC stops matching,
-and the app silently stops receiving key events — while the row in
-System Settings still shows as **enabled**. Ticking it does nothing. This wasted
-considerable time on 2026-07-30.
+Ad-hoc signing (`codesign --sign -`) gives a designated requirement of a bare
+`cdhash H"…"` of the binary, so **every rebuild invalidated the Accessibility
+grant** — and the row in System Settings kept displaying as *enabled* while the app
+silently received no key events, which made it look like a permissions bug rather
+than a signing one. That cost a long detour on 2026-07-30.
 
-**The ritual, every single time you rebuild:**
+The app is now signed with a fixed self-signed certificate, so the requirement is
 
-```sh
-tccutil reset Accessibility local.voicebridge   # purge the stale row
-./build.sh
-open /Applications/VoiceBridge.app             # grant when prompted
+```
+identifier "local.voicebridge" and certificate root = H"76253e91…"
 ```
 
-To end this permanently, re-sign with a stable self-signed code-signing identity
-instead of ad-hoc. The requirement becomes identity-based rather than hash-based and
-grants survive rebuilds. Not done yet — it needs keychain trust settings and a
-password prompt.
+The hash is the *certificate*, not the binary. Verified by building twice: the
+cdhash changed (`5533…` → `9355…`) while the requirement stayed identical.
+**Rebuilds no longer require re-granting.**
+
+```sh
+./Tools/make-signing-identity.sh    # once per machine; build.sh picks it up
+```
+
+The certificate deliberately is **not** added to the trust store — `codesign`
+accepts an untrusted self-signed identity, and skipping trust settings avoids
+a password prompt. `CSSMERR_TP_NOT_TRUSTED` beside it in
+`security find-identity` is expected. macOS will ask once for permission to let
+`codesign` use the key; choose *Always Allow*.
+
+`build.sh` falls back to ad-hoc with a warning if the identity is missing. If you
+ever do land back in the stale-row state, the escape is
+`tccutil reset Accessibility local.voicebridge`, then re-grant.
 
 ## Files
 
@@ -86,6 +97,8 @@ With no menu bar item, these replace what would have been menu commands:
 ```sh
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --status
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --selftest
+/Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --target focused
+/Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --target iterm
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --enable-login-item
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --disable-login-item
 pkill -x VoiceBridge
@@ -104,12 +117,28 @@ deliberately deferred, because deploying it costs an Accessibility re-grant.
 Dictation › Shortcut → Off). If both are bound to double-tap Control, Dictation grabs
 the microphone first and VoiceBridge records silence.
 
-**Delivery is iTerm2-specific.** It uses iTerm2's scripting command — documented as
-"send text as though it was typed" — which needs no Accessibility permission and works
-even when iTerm2 is not frontmost. Switching terminals means rewriting
-`Delivery.send`; Terminal.app has no equivalent, so the fallback there would be
-`tmux send-keys` over a multiplexed SSH connection, or CGEvent keystroke injection
-(which *would* need Accessibility).
+**Delivery has two modes**, in `Delivery.swift`:
+
+| `--target` | Behaviour |
+|---|---|
+| `focused` *(default)* | synthesises keystrokes into whatever holds keyboard focus, wherever the cursor is — the same model as Dictation |
+| `iterm` | always the current iTerm2 session, regardless of what is frontmost |
+
+`iterm` was the original default and it was wrong: dictating while typing in VS Code
+on another display silently delivered the text into a terminal instead. Focus-following
+is what people actually expect. `iterm` survives as an opt-in for the genuine case it
+serves — dictating into a terminal while reading something else — but it will happily
+type into a window you are not looking at.
+
+`focused` posts `CGEvent`s with `keyboardSetUnicodeString`, which needs Accessibility —
+already required for the hotkey, so no extra permission. Two details that matter:
+event flags are cleared explicitly (a still-held Control would otherwise turn the text
+into control codes), and long transcripts are chunked, because a single event carries
+only a short run of UTF-16 units reliably. Chunking iterates `Character`s so surrogate
+pairs are never split.
+
+The HUD confirmation names the destination — "→ Visual Studio Code · <text>" — which is
+the quickest way to notice text going somewhere unexpected.
 
 **Chord rejection matters.** Typing `⌃C` must never start a recording.
 `DoubleTapMonitor` tracks a `wasChord` flag set by a `keyDown` monitor. Covered by

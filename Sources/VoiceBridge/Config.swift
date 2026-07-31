@@ -90,4 +90,10 @@ enum Prefs {
         get { d.bool(forKey: "autoSubmit") }
         set { d.set(newValue, forKey: "autoSubmit") }
     }
+
+    /// Where the transcript goes. Defaults to wherever the cursor is.
+    static var target: DeliveryTarget {
+        get { DeliveryTarget(rawValue: d.string(forKey: "target") ?? "") ?? .focused }
+        set { d.set(newValue.rawValue, forKey: "target") }
+    }
 }
