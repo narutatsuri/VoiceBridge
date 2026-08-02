@@ -90,6 +90,50 @@ no rebuild:
 Fix a recurring mis-transcription by adding it to `vocabulary.txt`; if it persists,
 add a rule to `replacements.txt`.
 
+### The vocabulary has a budget — spend it on the right words
+
+whisper truncates its initial prompt near **224 tokens** and drops the overflow
+*silently*, so a list that grows forever quietly stops working. `--status` reports the
+estimate:
+
+```
+vocabulary:            ~136 tokens of 224
+```
+
+**Only list words whisper gets wrong.** Ordinary English it already handles —
+`checkpoint`, `dataset`, `attention`, `benchmark` — costs budget and buys nothing.
+Measured: trimming exactly those from a 208-token list took it to 136 with *identical*
+output on the test set. Proper nouns and odd tokens are what priming is for.
+
+Worked example — model names, 2026-07-31. Baseline, with the names absent:
+
+| spoken | whisper produced |
+|---|---|
+| Olmo | `Olmo` / `allmo` / `olmo` — inconsistent |
+| Qwen | `Quinn`, `quen`, `quintokonizer` — never right |
+
+Adding `Olmo, Qwen` to the Models line fixed all of them outright, no rules needed.
+The `Quinn => Qwen` and `Elmo => Olmo` rules in `replacements.txt` are a safety net for
+noisy audio or a crowded prompt, verified to fire when priming misses.
+
+### Testing a vocabulary change without speaking
+
+```sh
+VoiceBridge --transcribe /path/to/clip.wav
+```
+
+Runs a `.wav` through the real pipeline — priming and replacement rules included — and
+prints the result. To make a clip without a microphone:
+
+```sh
+say -v Samantha -o /tmp/t.aiff "compare olmo two and kwen three"
+afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/t.aiff /tmp/t.wav
+VoiceBridge --transcribe /tmp/t.wav
+```
+
+Synthesised speech is not a substitute for your own voice, but it is a fast way to
+check whether a term is being primed at all.
+
 ## Commands
 
 With no menu bar item, these replace what would have been menu commands:
@@ -99,6 +143,7 @@ With no menu bar item, these replace what would have been menu commands:
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --selftest
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --target focused
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --target iterm
+/Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --transcribe clip.wav
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --enable-login-item
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --disable-login-item
 pkill -x VoiceBridge

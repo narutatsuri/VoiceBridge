@@ -25,12 +25,32 @@ enum Config {
     // MARK: - Defaults written on first launch
 
     private static let defaultVocabulary = """
-    # Words fed to whisper as context before it transcribes. Proper nouns and
-    # jargon it would otherwise guess at belong here, comma separated.
-    # This is what turns "dellaplee" into "della-pli".
-    tmux, della-pli, della, SLURM, sbatch, srun, squeue, scancel, ssh, scp, rsync,
-    conda, venv, uv, PyTorch, CUDA, GPU, checkpoint, repo, commit, rebase, stdout,
-    stderr, JSONL, YAML, Claude Code, Codex, embeddings, tokenizer, inference
+    # Words fed to whisper as context before it transcribes. Proper nouns and jargon
+    # it would otherwise guess at belong here. This is the layer that turns
+    # "dellaplee" into "della-pli" and "Quinn" into "Qwen".
+    #
+    # ONLY LIST WORDS WHISPER GETS WRONG. Ordinary English it already handles —
+    # "checkpoint", "dataset", "attention", "benchmark" — costs budget and buys
+    # nothing. whisper truncates the prompt near 224 tokens and drops the overflow
+    # silently, so a bloated list quietly stops working.
+    #
+    # Check your budget:  VoiceBridge --status
+    # For one-off stragglers use replacements.txt, which has no length limit.
+    #
+    # Re-read on every transcription — no rebuild, no restart.
+
+    Cluster: della-pli, della, SLURM, sbatch, srun, squeue, scancel, sacct, salloc,
+    A100, H100.
+
+    Tools: tmux, conda, venv, uv, rsync, scp, JSONL, YAML, TOML, stdout, stderr,
+    Codex.
+
+    Models: Olmo, Qwen, Llama, Mistral, Mixtral, Gemma, DeepSeek, Phi, Falcon,
+    Pythia, BERT, RoBERTa, DeBERTa, T5, CLIP.
+
+    ML: PyTorch, CUDA, HuggingFace, safetensors, vLLM, LoRA, QLoRA, RLHF, DPO, PPO,
+    tokenizer, embeddings, perplexity, logits, softmax, ablation, pretraining,
+    hyperparameter, anisotropy.
     """
 
     private static let defaultReplacements = """
@@ -46,6 +66,21 @@ enum Config {
     della plea => della-pli
     della ply => della-pli
     della p l i => della-pli
+
+    # Model names — errors actually observed from whisper, kept as a safety net
+    # for when the audio is noisy or the vocabulary prompt gets crowded out.
+    Quinn => Qwen
+    quen => Qwen
+    kwen => Qwen
+    Gwen => Qwen
+    allmo => Olmo
+    all mo => Olmo
+    Elmo => Olmo
+    mistrial => Mistral
+    lama => Llama
+    hugging face => HuggingFace
+    pie torch => PyTorch
+    pi torch => PyTorch
     """
 
     static func bootstrap() {
@@ -67,6 +102,16 @@ enum Config {
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
             .joined(separator: " ")
         return body.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// whisper truncates the initial prompt near 224 tokens and drops the overflow
+    /// silently, so an oversized vocabulary quietly stops working. This is a rough
+    /// estimate — whisper uses a GPT-2-style BPE, and ~3.5 characters per token errs
+    /// slightly high for technical jargon, which is the safe direction.
+    static let promptTokenLimit = 224
+
+    static func approximateTokenCount(_ text: String) -> Int {
+        max(1, Int((Double(text.count) / 3.5).rounded()))
     }
 
     static func replacements() -> [(String, String)] {

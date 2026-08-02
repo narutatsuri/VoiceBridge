@@ -27,6 +27,21 @@ enum Main {
             exit(0)
         }
         if args.contains("--selftest") { selfTest() }
+        // Run a .wav straight through the real pipeline — vocabulary priming and
+        // replacement rules included — so vocabulary edits can be checked without
+        // having to say anything.
+        if let i = args.firstIndex(of: "--transcribe"), i + 1 < args.count {
+            Config.bootstrap()
+            do {
+                let text = try Transcriber.transcribe(URL(fileURLWithPath: args[i + 1]))
+                print(text)
+                exit(0)
+            } catch let e as VBError {
+                print("error: \(e.text)"); exit(1)
+            } catch {
+                print("error: \(error.localizedDescription)"); exit(1)
+            }
+        }
         if let i = args.firstIndex(of: "--target"), i + 1 < args.count {
             guard let t = DeliveryTarget(rawValue: args[i + 1]) else {
                 print("unknown target '\(args[i + 1])' — expected: \(DeliveryTarget.allCases.map(\.rawValue).joined(separator: ", "))")
@@ -37,8 +52,14 @@ enum Main {
             exit(0)
         }
         if args.contains("--status") {
+            Config.bootstrap()
+            let tokens = Config.approximateTokenCount(Config.vocabularyPrompt())
+            let overLimit = tokens > Config.promptTokenLimit
             print("delivery target:       \(Prefs.target.rawValue)")
             print("press return for me:   \(Prefs.autoSubmit)")
+            print("vocabulary:            ~\(tokens) tokens of \(Config.promptTokenLimit)"
+                  + (overLimit ? "  ⚠️ OVER — trailing terms are being dropped" : ""))
+            print("replacement rules:     \(Config.replacements().count)")
             print("accessibility trusted: \(AXIsProcessTrusted())")
             print("login item status:     \(SMAppService.mainApp.status.rawValue)")
             print("model:                 \(Config.modelURL.path)")
