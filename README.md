@@ -1,8 +1,8 @@
 # VoiceBridge
 
-Double-tap **Control**, speak, double-tap again. The transcript is typed into the
-current iTerm2 session — which, over SSH, lands in the remote tmux pane running
-Claude Code.
+Double-tap **Control**, speak, double-tap again. The transcript is typed into
+whatever holds keyboard focus — so in an SSH terminal it lands in the remote tmux
+pane running Claude Code, and in an editor it lands at the cursor.
 
 Built 2026-07-30. No menu bar icon, no Dock tile; it behaves like Dictation.
 
@@ -72,7 +72,8 @@ ever do land back in the stale-row state, the escape is
 |---|---|
 | `DoubleTapMonitor.swift` | double-tap detection; `process(flags:at:)` is deliberately free of `NSEvent` so it can be unit-tested |
 | `Recorder.swift` | `AVAudioRecorder` straight to 16 kHz mono PCM — what whisper wants, no resampling |
-| `Transcriber.swift` | `whisper-cli` invocation, `--prompt` priming, fix-up rules, and iTerm2 delivery |
+| `Transcriber.swift` | `whisper-cli` invocation, `--prompt` priming, fix-up rules |
+| `Delivery.swift` | keystroke synthesis into the focused app, plus the iTerm2 fallback |
 | `HUD.swift` | the floating indicator; non-activating so it never steals focus |
 | `VoiceStore.swift` | coordinator |
 | `Config.swift` | paths and the on-disk defaults |
@@ -153,8 +154,10 @@ pkill -x VoiceBridge
 Run from a shell, macOS attributes the TCC check to the responsible process — iTerm2 —
 not to VoiceBridge, so it reports `false` regardless of what is actually granted.
 **Trust the HUD instead**: "Ready — double-tap Control" on launch means the monitor is
-running. Fixing this properly means having the GUI process write its own status file;
-deliberately deferred, because deploying it costs an Accessibility re-grant.
+running. Fixing it properly means having the GUI process write its own status file for
+`--status` to read. That was deferred while deploying a change cost an Accessibility
+re-grant — **that reason no longer applies** now signing is stable, so it is simply
+outstanding work.
 
 ## Maintenance notes
 
