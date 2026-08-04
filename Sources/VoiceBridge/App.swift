@@ -60,7 +60,16 @@ enum Main {
             print("vocabulary:            ~\(tokens) tokens of \(Config.promptTokenLimit)"
                   + (overLimit ? "  ⚠️ OVER — trailing terms are being dropped" : ""))
             print("replacement rules:     \(Config.replacements().count)")
-            print("accessibility trusted: \(AXIsProcessTrusted())")
+            // Read what the GUI app reported. Checking AXIsProcessTrusted() here
+            // measures the terminal, not VoiceBridge, and always said false.
+            if let r = Runtime.lastReport() {
+                let fresh = r.age < 900
+                print("accessibility trusted: \(r.trusted)"
+                      + (fresh ? "" : "   (last reported \(Int(r.age / 60))m ago — relaunch to refresh)"))
+                print("hotkey monitor:        \(r.monitor ? "running" : "NOT running")")
+            } else {
+                print("accessibility trusted: unknown — launch the app once so it can report")
+            }
             print("login item status:     \(SMAppService.mainApp.status.rawValue)")
             print("model:                 \(Config.modelURL.path)")
             print("whisper-cli:           \(Config.whisperCLI?.path ?? "NOT FOUND")")

@@ -17,6 +17,7 @@ final class VoiceStore {
         monitor.onTrigger = { [weak self] in self?.toggle() }
 
         guard DoubleTapMonitor.isTrusted else {
+            Runtime.record(monitorRunning: false)
             DoubleTapMonitor.requestTrust()
             HUD.shared.show(.init(
                 symbol: "hand.raised.fill",
@@ -26,6 +27,7 @@ final class VoiceStore {
             return
         }
         monitor.start()
+        Runtime.record(monitorRunning: true)
         HUD.shared.show(.init(symbol: "mic", text: "Ready — double-tap Control",
                               tint: .secondary, level: nil), hideAfter: 2.5)
     }
@@ -37,6 +39,7 @@ final class VoiceStore {
                 try? await Task.sleep(for: .seconds(1))
                 guard DoubleTapMonitor.isTrusted else { continue }
                 self?.monitor.start()
+                Runtime.record(monitorRunning: true)
                 HUD.shared.show(.init(symbol: "checkmark.circle.fill",
                                       text: "Ready — double-tap Control",
                                       tint: .green, level: nil), hideAfter: 3)
