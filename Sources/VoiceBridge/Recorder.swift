@@ -14,6 +14,10 @@ final class Recorder {
     }
 
     func start() throws {
+        guard let input = AVCaptureDevice.default(for: .audio),
+              input.isConnected, !input.isSuspended else {
+            throw VBError.message("No microphone available — open the laptop lid or connect a microphone.")
+        }
         let out = FileManager.default.temporaryDirectory
             .appendingPathComponent("voicebridge-\(UUID().uuidString).wav")
         // 16 kHz mono signed 16-bit is exactly what whisper.cpp wants; letting
@@ -26,13 +30,18 @@ final class Recorder {
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false
         ]
-        let r = try AVAudioRecorder(url: out, settings: settings)
-        r.isMeteringEnabled = true
-        guard r.record() else {
-            throw VBError.message("Microphone unavailable — check System Settings › Privacy & Security › Microphone.")
+        do {
+            let r = try AVAudioRecorder(url: out, settings: settings)
+            r.isMeteringEnabled = true
+            guard r.record() else {
+                throw VBError.message("Microphone unavailable — check System Settings › Privacy & Security › Microphone.")
+            }
+            recorder = r
+            url = out
+        } catch {
+            try? FileManager.default.removeItem(at: out)
+            throw error
         }
-        recorder = r
-        url = out
     }
 
     /// Returns the finished file, or nil if it was too short to be speech.

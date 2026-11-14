@@ -27,19 +27,31 @@ enum Main {
             exit(0)
         }
         if args.contains("--selftest") { selfTest() }
-        // Run a .wav straight through the real pipeline — vocabulary priming and
-        // replacement rules included — so vocabulary edits can be checked without
-        // having to say anything.
+        if args.contains("--prepare-models") {
+            Config.bootstrap()
+            runAsync {
+                try await Transcriber.prepare()
+                print("Parakeet Ultra, speech detection, and technical vocabulary are ready.")
+            }
+        }
+        // Multiple files share the resident models. --timing reports each warm
+        // transcription as JSON; --raw is for comparing unboosted recognition.
         if let i = args.firstIndex(of: "--transcribe"), i + 1 < args.count {
             Config.bootstrap()
-            do {
-                let text = try Transcriber.transcribe(URL(fileURLWithPath: args[i + 1]))
-                print(text)
-                exit(0)
-            } catch let e as VBError {
-                print("error: \(e.text)"); exit(1)
-            } catch {
-                print("error: \(error.localizedDescription)"); exit(1)
+            let paths = Array(args.dropFirst(i + 1).prefix { !$0.hasPrefix("--") })
+            let raw = args.contains("--raw"), timing = args.contains("--timing")
+            runAsync {
+                if timing { try await Transcriber.prepare() }
+                for path in paths {
+                    let start = Date()
+                    let text = try await Transcriber.transcribe(URL(fileURLWithPath: path), raw: raw)
+                    if timing {
+                        let data = try JSONSerialization.data(withJSONObject: [
+                            "file": path, "text": text, "seconds": Date().timeIntervalSince(start)
+                        ], options: .sortedKeys)
+                        print(String(decoding: data, as: UTF8.self))
+                    } else { print(text) }
+                }
             }
         }
         if let i = args.firstIndex(of: "--target"), i + 1 < args.count {
@@ -53,12 +65,9 @@ enum Main {
         }
         if args.contains("--status") {
             Config.bootstrap()
-            let tokens = Config.approximateTokenCount(Config.vocabularyPrompt())
-            let overLimit = tokens > Config.promptTokenLimit
             print("delivery target:       \(Prefs.target.rawValue)")
             print("press return for me:   \(Prefs.autoSubmit)")
-            print("vocabulary:            ~\(tokens) tokens of \(Config.promptTokenLimit)"
-                  + (overLimit ? "  ⚠️ OVER — trailing terms are being dropped" : ""))
+            print("vocabulary:            \(Config.vocabularyEntries().count) technical terms (acoustic boosting)")
             print("replacement rules:     \(Config.replacements().count)")
             // Read what the GUI app reported. Checking AXIsProcessTrusted() here
             // measures the terminal, not VoiceBridge, and always said false.
@@ -71,8 +80,9 @@ enum Main {
                 print("accessibility trusted: unknown — launch the app once so it can report")
             }
             print("login item status:     \(SMAppService.mainApp.status.rawValue)")
-            print("model:                 \(Config.modelURL.path)")
-            print("whisper-cli:           \(Config.whisperCLI?.path ?? "NOT FOUND")")
+            print("model:                 Parakeet Ultra (Core ML / Apple Neural Engine)")
+            print("model directory:       \(Config.modelsDirectory.path)")
+            print("speech detector:       Silero VAD (Core ML)")
             exit(0)
         }
 
@@ -85,8 +95,17 @@ enum Main {
         app.run()
     }
 
-    /// Exercises the double-tap state machine directly — the one piece of new logic
-    /// that can't be verified by pressing keys from a script.
+    private static func runAsync(_ work: @escaping @Sendable () async throws -> Void) -> Never {
+        Task {
+            do { try await work(); exit(0) }
+            catch let e as VBError { print("error: \(e.text)"); exit(1) }
+            catch { print("error: \(error.localizedDescription)"); exit(1) }
+        }
+        dispatchMain()
+    }
+
+    /// Checks hotkey detection and transcript cleanup without microphone access
+    /// or sending keystrokes to the user's applications.
     private static func selfTest() -> Never {
         var fails = 0
         func check(_ label: String, _ ok: Bool, _ detail: String = "") {
@@ -132,6 +151,81 @@ enum Main {
         m = DoubleTapMonitor(flag: .control)
         m.process(flags: ctrl, at: at(0))
         check("held modifier does not repeat", !m.process(flags: ctrl, at: at(0.2)))
+
+        check("lowercase typing caption discarded", Transcriber.polish("[typing]").isEmpty)
+        check("mixed-case sound captions discarded",
+              Transcriber.polish("[Keyboard clicking] [BLANK_AUDIO] [ sub by sk cn2 ]").isEmpty)
+        check("nested captions discarded", Transcriber.polish("[[typing]]").isEmpty)
+        check("parenthetical sound captions discarded",
+              Transcriber.polish("(Typing) (keyboard clicking) (background noise)").isEmpty)
+        check("speech around captions survives",
+              Transcriber.polish("Please [typing] run this [keyboard clicking] command.")
+                == "Please run this command.")
+        check("captions do not leave spaces before punctuation",
+              Transcriber.polish("Hello [typing], world.") == "Hello, world.")
+        check("ordinary parentheses survive", Transcriber.polish("Use uv (the Python tool).")
+                == "Use uv (the Python tool).")
+        check("Whisper special tokens discarded",
+              Transcriber.polish("<|nospeech|> ♪ [Music]").isEmpty)
+
+        let entries = Config.parseVocabulary("# comment\nModels: Qwen, Olmo.\nTools: tmux, QWEN, std::vector",
+                                             replacements: [("Quinn", "Qwen"), ("kwen", "Qwen")])
+        check("vocabulary categories and punctuation parsed",
+              entries.map(\.text) == ["Qwen", "Olmo", "tmux", "std::vector"])
+        check("Qwen pronunciation aliases retained", entries.first?.aliases == ["Quinn", "kwen"])
+        check("empty vocabulary supported", Config.parseVocabulary("# only comments\n", replacements: []).isEmpty)
+        check("unrelated replacement is not a pronunciation alias",
+              Config.parseVocabulary("Qwen", replacements: [("spatch", "sbatch")]).first?.aliases.isEmpty == true)
+        let canonical = [VocabularyEntry(text: "Qwen", aliases: []), VocabularyEntry(text: "tmux", aliases: [])]
+        check("technical spellings and model versions normalized",
+              Transcriber.polish("Use TMUX with qwen3 and qwen 2.5.", vocabulary: canonical)
+                == "Use tmux with Qwen3 and Qwen 2.5.")
+        check("technical normalization preserves longer words and ordinary words",
+              Transcriber.polish("The queen can queue tmuxinator.", vocabulary: canonical)
+                == "The queen can queue tmuxinator.")
+        check("technical spellings are literal replacement text",
+              Transcriber.polish("model$1", vocabulary: [VocabularyEntry(text: "Model$1", aliases: [])]) == "Model$1")
+
+        let modelVocabulary = Config.parseVocabulary(
+            "Models: Qwen, Qwen3.5-9B, Qwen3-6B\nQwen <- Juan, Cuban, Bueno, Coin, Juan",
+            replacements: [("Quinn", "Qwen")])
+        check("contextual aliases merge with canonical vocabulary",
+              modelVocabulary.count == 3 && modelVocabulary[0].scopedAliases == ["Juan", "Cuban", "Bueno", "Coin"])
+        check("contextual aliases remain separate from unconditional replacements",
+              modelVocabulary[0].aliases == ["Quinn"])
+        let modelCases = [
+            ("Juan", "Qwen"), ("Juan Juan.Juan.", "Qwen Qwen.Qwen."),
+            ("Cuban.", "Qwen."), ("Bueno.", "Qwen."),
+            ("Coin 3.5i billion", "Qwen3.5-9B"),
+            ("Coin three, six billion.", "Qwen3-6B."),
+            ("Qwen three point five nine billion", "Qwen3.5-9B"),
+            ("Juan 3.5 9B", "Qwen3.5-9B"),
+            ("Cuban three six billion", "Qwen3-6B"),
+            ("Quinn3.5-9B", "Qwen3.5-9B"),
+            ("Juan. Coin 3.5i billion. Coin three, six billion.", "Qwen. Qwen3.5-9B. Qwen3-6B."),
+            ("Use Coin3.5.", "Use Qwen3.5."),
+            ("Compare Juan with Llama.", "Compare Qwen with Llama."),
+            ("Load Juan.", "Load Qwen."),
+            ("The Coin tokenizer.", "The Qwen tokenizer."),
+            ("I met Juan yesterday.", "I met Juan yesterday."),
+            ("Juan works on CUDA.", "Juan works on CUDA."),
+            ("I met Juan. Download Llama.", "I met Juan. Download Llama."),
+            ("Download Juan's paper.", "Download Juan's paper."),
+            ("Cuban food is good.", "Cuban food is good."),
+            ("The Cuban model won an award.", "The Cuban model won an award."),
+            ("I found a coin on the floor.", "I found a coin on the floor."),
+            ("Bueno, let's start.", "Bueno, let's start."),
+            ("When can the queen queue the job?", "When can the queen queue the job?"),
+            ("Coin 3.5 8 billion", "Qwen3.5 8 billion"),
+            ("Qwen3.5-0.9B", "Qwen3.5-0.9B")
+        ]
+        for (input, expected) in modelCases {
+            let actual = ModelNames.normalize(input, vocabulary: modelVocabulary)
+            check("model reference: \(input)", actual == expected, actual)
+        }
+        check("technical alias attached to a version is corrected without changing longer words",
+              Transcriber.polish("mistrial7B and mistrialism", vocabulary: [VocabularyEntry(text: "Mistral", aliases: [])],
+                                 replacements: [("mistrial", "Mistral")]) == "Mistral7B and mistrialism")
 
         print(fails == 0 ? "\nALL PASS" : "\n\(fails) FAILURE(S)")
         exit(fails == 0 ? 0 : 1)

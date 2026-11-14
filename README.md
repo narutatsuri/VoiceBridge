@@ -13,26 +13,37 @@ locally and only *text* crosses the wire. macOS Dictation can do that — it typ
 the focused terminal — but it mangles technical vocabulary, most notably rendering
 `tmux` as `TX`.
 
-Measured, on *"open a new tmux pane and run sbatch on della-pli"*:
-
-| | Output |
-|---|---|
-| macOS Dictation | `TX` ✗ |
-| whisper alone | `Open a new Tmux pane and run Spatch on Dellaplee.` |
-| \+ vocabulary priming | `open a new tmux pane and run spatch on della-pli` |
-| \+ fix-up rules | `open a new tmux pane and run sbatch on della-pli` ✓ |
-
-Hence three layers, all of which are load-bearing.
+The current backend is **Parakeet Ultra**, running locally through FluidAudio
+0.18.3 and Core ML on the Apple Neural Engine. The recognition models stay loaded
+between utterances. Technical vocabulary uses a separate Parakeet CTC 110M
+acoustic rescorer; existing literal fix-ups are the final pass.
 
 ## Build & install
 
 ```sh
-brew install whisper-cpp     # provides whisper-cli
-./build.sh                   # downloads the model if absent, installs, launches
+./build.sh   # compiles, prepares models, installs, launches
 ```
 
-The model (`ggml-small.en.bin`, 465 MB) lives in
-`~/Library/Application Support/VoiceBridge/`, never in the repo.
+Requires Command Line Tools with Swift 6.2+; the app keeps Swift 5 language mode.
+There is no Python runtime or external transcription CLI. The package opts out of
+FluidAudio's text-to-speech, diarization, and NeMo normalization subsystems.
+
+Models live under `~/Library/Application Support/VoiceBridge/Models/`, outside the
+repo. `--prepare-models` installs and warms Parakeet Ultra, Silero VAD, and the CTC
+vocabulary model. The first installation needs network access; dictation runs locally.
+
+### Silence and non-speech audio
+
+Unavailable or suspended microphones are rejected before recording. A microphone
+that remains visible but produces digital silence (for example with the laptop lid
+closed) is rejected before recognition. Native Silero VAD checks for speech, using
+padding to preserve word boundaries and short replies. Gaps within an utterance
+remain intact so acoustic rescoring uses the correct audio timestamps.
+
+Sound-effect captions such as `[typing]`, `[Keyboard clicking]`, `[BLANK_AUDIO]`,
+and parenthetical `(typing)` are discarded before delivery. All square-bracket
+annotations are treated as captions; ordinary parenthetical speech is preserved.
+Empty results show “No speech detected” and insert nothing.
 
 ## Signing — why it is not ad-hoc
 
@@ -72,7 +83,9 @@ ever do land back in the stale-row state, the escape is
 |---|---|
 | `DoubleTapMonitor.swift` | double-tap detection; `process(flags:at:)` is deliberately free of `NSEvent` so it can be unit-tested |
 | `Recorder.swift` | `AVAudioRecorder` straight to 16 kHz mono PCM — what whisper wants, no resampling |
-| `Transcriber.swift` | `whisper-cli` invocation, `--prompt` priming, fix-up rules |
+| `Transcriber.swift` | silence guard, caption filtering, final literal fix-ups |
+| `ModelNames.swift` | contextual aliases and spoken model/version/parameter identifiers |
+| `SpeechEngine.swift` | resident Parakeet Ultra, native Silero VAD, acoustic vocabulary boosting |
 | `Delivery.swift` | keystroke synthesis into the focused app, plus the iTerm2 fallback |
 | `HUD.swift` | the floating indicator; non-activating so it never steals focus |
 | `VoiceStore.swift` | coordinator |
@@ -83,39 +96,59 @@ ever do land back in the stale-row state, the escape is
 Plain text, re-read on **every** transcription — edit and the next utterance uses it,
 no rebuild:
 
-- `~/.config/voicebridge/vocabulary.txt` — terms fed to whisper as context. This is
-  what turns `dellaplee` into `della-pli`. Add project jargon here first.
+- `~/.config/voicebridge/vocabulary.txt` — canonical technical terms for acoustic boosting. Comma-separated
+  entries and category labels such as `Models:` are supported. Add jargon here first.
 - `~/.config/voicebridge/replacements.txt` — literal `wrong => right` fix-ups,
-  case-insensitive and whole-word, for whatever priming still misses.
+  case-insensitive and whole-word. Rules also provide pronunciation aliases
+  to acoustic boosting when the right-hand side is in the vocabulary.
 
 Fix a recurring mis-transcription by adding it to `vocabulary.txt`; if it persists,
 add a rule to `replacements.txt`.
 
-### The vocabulary has a budget — spend it on the right words
+### Technical terms and pronunciation aliases
 
-whisper truncates its initial prompt near **224 tokens** and drops the overflow
-*silently*, so a list that grows forever quietly stops working. `--status` reports the
-estimate:
+The term list is re-read for every utterance, with no Whisper prompt token limit.
+Keep it focused: names such as `Qwen`, `Olmo`, `tmux`, `sbatch`, and `della-pli`
+belong here. Category labels are ignored, duplicates are removed, and canonical
+spelling is retained.
 
+For a recurring pronunciation error, add a fix-up such as `Quinn => Qwen`.
+If `Qwen` is in the vocabulary, `Quinn` also becomes an alias for the acoustic
+rescorer. The final whole-word replacement remains as a safety net.
+
+Acoustic rescoring uses conservative dictation thresholds (`cbw: 0`, similarity
+`0.7`): a technical term should win on sound, rather than replace a correctly
+recognized ordinary word simply because it is on the list.
+
+Final spelling normalization preserves the vocabulary's case (`TMUX` → `tmux`,
+`qwen3` → `Qwen3`). Aliases observed with Parakeet, including `quin` / `quint` for
+`Qwen`, are in the normal replacement file and remain editable.
+
+### Ambiguous names and full model identifiers
+
+Put ambiguous mishearings in `vocabulary.txt` with `<-`, rather than making them
+unconditional replacements:
+
+```text
+Qwen <- Juan, Cuban, Bueno, Coin
 ```
-vocabulary:            ~136 tokens of 224
-```
 
-**Only list words whisper gets wrong.** Ordinary English it already handles —
-`checkpoint`, `dataset`, `attention`, `benchmark` — costs budget and buys nothing.
-Measured: trimming exactly those from a 208-token list took it to 136 with *identical*
-output on the test set. Proper nouns and odd tokens are what priming is for.
+These aliases apply to standalone name dictation, names followed by a model
+version, and clear technical uses such as “load Juan” or “the Coin tokenizer.”
+Ordinary sentences such as “I met Juan yesterday” and “Cuban food is good” are
+preserved. A standalone “Juan” is intentionally biased toward `Qwen`; remove the
+alias if that tradeoff gets in the way. Contextual aliases stay separate from
+the acoustic rescorer's unconditional pronunciation aliases.
 
-Worked example — model names, 2026-07-31. Baseline, with the names absent:
+List complete identifiers you use, such as `Qwen3.5-9B` and `Qwen3-6B`, alongside
+the family name. The normalizer then handles spoken numbers and “billion” as `B`:
+the reported “Coin 3.5i billion” becomes `Qwen3.5-9B`, and “Coin three, six billion”
+becomes `Qwen3-6B`. It uses listed identifiers rather than guessing an unknown
+parameter count. Existing technical replacement rules also work immediately
+before digits, so an alias such as `Quinn3.5` no longer misses a word boundary.
 
-| spoken | whisper produced |
-|---|---|
-| Olmo | `Olmo` / `allmo` / `olmo` — inconsistent |
-| Qwen | `Quinn`, `quen`, `quintokonizer` — never right |
-
-Adding `Olmo, Qwen` to the Models line fixed all of them outright, no rules needed.
-The `Quinn => Qwen` and `Elmo => Olmo` rules in `replacements.txt` are a safety net for
-noisy audio or a crowded prompt, verified to fire when priming misses.
+`VOICEBRIDGE_CONFIG_DIR` can select an isolated configuration directory for CLI
+regression tests. Normal application launches use `~/.config/voicebridge`.
 
 ### Testing a vocabulary change without speaking
 
@@ -123,7 +156,8 @@ noisy audio or a crowded prompt, verified to fire when priming misses.
 VoiceBridge --transcribe /path/to/clip.wav
 ```
 
-Runs a `.wav` through the real pipeline — priming and replacement rules included — and
+Runs a `.wav` through the real pipeline — speech detection, acoustic boosting,
+and replacement rules included — and
 prints the result. To make a clip without a microphone:
 
 ```sh
@@ -133,7 +167,7 @@ VoiceBridge --transcribe /tmp/t.wav
 ```
 
 Synthesised speech is not a substitute for your own voice, but it is a fast way to
-check whether a term is being primed at all.
+check recognition and the vocabulary configuration.
 
 ## Commands
 
@@ -145,19 +179,22 @@ With no menu bar item, these replace what would have been menu commands:
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --target focused
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --target iterm
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --transcribe clip.wav
+/Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --transcribe clip1.wav clip2.wav --timing
+/Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --transcribe clip.wav --raw
+/Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --prepare-models
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --enable-login-item
 /Applications/VoiceBridge.app/Contents/MacOS/VoiceBridge --disable-login-item
 pkill -x VoiceBridge
 ```
 
-**Known wart:** the `accessibility trusted:` line printed by `--status` is unreliable.
-Run from a shell, macOS attributes the TCC check to the responsible process — iTerm2 —
-not to VoiceBridge, so it reports `false` regardless of what is actually granted.
-**Trust the HUD instead**: "Ready — double-tap Control" on launch means the monitor is
-running. Fixing it properly means having the GUI process write its own status file for
-`--status` to read. That was deferred while deploying a change cost an Accessibility
-re-grant — **that reason no longer applies** now signing is stable, so it is simply
-outstanding work.
+`--timing` warms the resident models once, then prints one JSON result per file
+with elapsed transcription time. `--raw` skips acoustic boosting and literal
+fix-ups for comparison. Both still reject silence and use speech detection.
+`--selftest` checks hotkey detection, caption filtering, and vocabulary parsing
+without recording audio or sending keystrokes.
+
+`--status` reads the GUI process's own Accessibility/hotkey report. A direct TCC
+check from the CLI would measure the responsible terminal rather than VoiceBridge.
 
 ## Maintenance notes
 
@@ -197,3 +234,34 @@ HUD says so. Preserve that.
 
 Permissions required: **Accessibility** (bare-modifier double-taps cannot use the
 permission-free Carbon hotkey API), **Microphone**, and **Automation → iTerm2**.
+
+## Backend validation — 2026-11-13
+
+Checked the real Parakeet Ultra + CTC + VAD pipeline on 14 file cases: technical
+phrases, ordinary speech, a short reply, a longer paragraph, quiet/padded/resampled
+speech, silence, noise, and simulated typing. Qwen (including 2.5/3), Olmo,
+DeepSeek, PyTorch, CUDA, HuggingFace, tmux, sbatch, and della-pli were preserved
+after boosting and the editable fix-ups. “Queen” was not changed into “Qwen.”
+
+Warm per-utterance time on this Apple M5 / 24 GiB Mac was about 0.04–0.22 s for
+speech clips up to 17 s, including VAD, rescoring, and final cleanup; model loading
+is excluded. Twenty-one self-checks cover hotkeys, cleanup, and vocabulary parsing.
+The speech fixtures used system TTS, so these checks do not establish accuracy
+for the user's voice. One ordinary homophone remained wrong: “queue the next job”
+became “cue the next job.” No global cue/queue replacement was added.
+
+### Qwen recognition follow-up
+
+Real dictation feedback included “Juan”, “Cuban”, “Bueno”, “Coin 3.5i billion”
+for `Qwen3.5-9B`, and “Coin three, six billion” for `Qwen3-6B`. These reported
+transcripts are now regression cases for contextual correction and identifier
+formatting. The self-test suite has 50 checks, including ordinary names, food,
+coins, possessives, unknown parameter sizes, and aliases attached to digits.
+
+Fourteen synthesized audio fixtures exercised the real recognition pipeline
+with an isolated config. The two complete identifiers came through correctly;
+spoken sentences about Juan, Cuban food, and coins were preserved, and silence /
+typing stayed empty. Synthetic bare “Juan” and “Bueno” were heard as “One” and
+“We know”, illustrating why a system voice does not validate the user's actual
+pronunciation. No broad one/when/we-know replacement was added. The fix corrects
+the user's observed output forms; live voice feedback remains the final check.

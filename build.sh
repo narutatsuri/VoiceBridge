@@ -1,29 +1,16 @@
 #!/bin/bash
-# Builds VoiceBridge.app, installs the whisper model, and launches it.
+# Builds VoiceBridge.app, prepares native speech models, and launches it.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 APP="VoiceBridge"
 BUNDLE="build/$APP.app"
-SUPPORT="$HOME/Library/Application Support/VoiceBridge"
-MODEL="ggml-small.en.bin"
-
-echo "==> Checking prerequisites"
-command -v whisper-cli >/dev/null || { echo "missing whisper-cli — run: brew install whisper-cpp"; exit 1; }
-mkdir -p "$SUPPORT"
-if [ ! -f "$SUPPORT/$MODEL" ]; then
-  if [ -f "models/$MODEL" ]; then
-    echo "    installing model into Application Support"
-    cp "models/$MODEL" "$SUPPORT/$MODEL"
-  else
-    echo "    downloading $MODEL"
-    curl -Lf --progress-bar -o "$SUPPORT/$MODEL" \
-      "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$MODEL"
-  fi
-fi
 
 echo "==> Compiling"
 swift build -c release
+
+echo "==> Preparing Parakeet Ultra and technical vocabulary models"
+".build/release/$APP" --prepare-models
 
 echo "==> Rendering icon"
 rm -rf build/AppIcon.iconset
@@ -33,6 +20,10 @@ echo "==> Assembling bundle"
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
 cp ".build/release/$APP" "$BUNDLE/Contents/MacOS/$APP"
+for resource in .build/release/*.bundle; do
+  [ -d "$resource" ] || continue
+  cp -R "$resource" "$BUNDLE/Contents/Resources/"
+done
 iconutil -c icns build/AppIcon.iconset -o "$BUNDLE/Contents/Resources/AppIcon.icns"
 
 cat > "$BUNDLE/Contents/Info.plist" <<PLIST
@@ -46,8 +37,8 @@ cat > "$BUNDLE/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>$APP</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2.2</string>
-  <key>CFBundleVersion</key><string>5</string>
+  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleVersion</key><string>6</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <!-- Both prompts are required: one to record, one to drive iTerm2. -->
@@ -67,12 +58,14 @@ PLIST
 IDENTITY="VoiceBridge Local Signing"
 if security find-identity -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
   echo "==> Signing with '$IDENTITY' (stable — TCC grant survives)"
-  codesign --force --sign "$IDENTITY" --identifier local.voicebridge "$BUNDLE" 2>&1 | grep -v "replacing existing" || true
+  codesign --force --sign "$IDENTITY" --identifier local.voicebridge "$BUNDLE"
 else
   echo "==> Signing (ad-hoc) — WARNING: this invalidates the Accessibility grant."
   echo "    Run Tools/make-signing-identity.sh to stop that happening."
   codesign --force --sign - "$BUNDLE" >/dev/null 2>&1
 fi
+
+codesign --verify --strict "$BUNDLE"
 
 echo "==> Installing to /Applications"
 pkill -x "$APP" 2>/dev/null || true

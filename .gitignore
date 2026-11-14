@@ -3,7 +3,7 @@ build/
 *.iconset/
 .DS_Store
 
-# The whisper model is ~465 MB and lives in ~/Library/Application Support/VoiceBridge.
-# build.sh downloads it if missing — it must never enter the repo.
+# Speech models live in ~/Library/Application Support/VoiceBridge/Models.
+# build.sh prepares them if missing; weights must never enter the repo.
 models/
 *.bin

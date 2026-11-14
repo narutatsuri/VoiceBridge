@@ -28,8 +28,7 @@ final class VoiceStore {
         }
         monitor.start()
         Runtime.record(monitorRunning: true)
-        HUD.shared.show(.init(symbol: "mic", text: "Ready — double-tap Control",
-                              tint: .secondary, level: nil), hideAfter: 2.5)
+        warmSpeechEngine()
     }
 
     /// Poll rather than demand a relaunch: the grant usually takes effect live.
@@ -40,10 +39,23 @@ final class VoiceStore {
                 guard DoubleTapMonitor.isTrusted else { continue }
                 self?.monitor.start()
                 Runtime.record(monitorRunning: true)
-                HUD.shared.show(.init(symbol: "checkmark.circle.fill",
-                                      text: "Ready — double-tap Control",
-                                      tint: .green, level: nil), hideAfter: 3)
+                self?.warmSpeechEngine()
                 return
+            }
+        }
+    }
+
+    private func warmSpeechEngine() {
+        HUD.shared.show(.init(symbol: "waveform", text: "Getting dictation ready…",
+                              tint: .secondary, level: nil))
+        Task {
+            do {
+                try await Transcriber.prepare()
+                guard !recorder.isRecording, !busy else { return }
+                HUD.shared.show(.init(symbol: "mic", text: "Ready — double-tap Control",
+                                      tint: .secondary, level: nil), hideAfter: 2.5)
+            } catch {
+                fail("Could not prepare dictation: \(error.localizedDescription)")
             }
         }
     }
@@ -88,8 +100,12 @@ final class VoiceStore {
                 try? FileManager.default.removeItem(at: wav)
             }
             do {
-                let text = try await Task.detached { try Transcriber.transcribe(wav) }.value
-                guard !text.isEmpty else { return HUD.shared.hide() }
+                let text = try await Transcriber.transcribe(wav)
+                guard !text.isEmpty else {
+                    HUD.shared.show(.init(symbol: "mic.slash", text: "No speech detected",
+                                          tint: .secondary, level: nil), hideAfter: 1.8)
+                    return
+                }
                 deliver(text)
             } catch let e as VBError {
                 fail(e.text)

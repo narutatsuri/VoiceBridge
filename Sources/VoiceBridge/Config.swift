@@ -1,43 +1,49 @@
 import Foundation
+import FluidAudio
 
 struct VBError: Error { let text: String
     static func message(_ s: String) -> VBError { VBError(text: s) }
 }
 
+struct VocabularyEntry: Equatable, Sendable {
+    let text: String
+    let aliases: [String]
+    let scopedAliases: [String]
+
+    init(text: String, aliases: [String], scopedAliases: [String] = []) {
+        self.text = text
+        self.aliases = aliases
+        self.scopedAliases = scopedAliases
+    }
+}
+
 /// Everything tunable lives in plain files under ~/.config/voicebridge so the
 /// vocabulary and fix-ups can be edited without rebuilding the app.
 enum Config {
-    static let dir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/voicebridge")
+    static let dir: URL = {
+        if let path = ProcessInfo.processInfo.environment["VOICEBRIDGE_CONFIG_DIR"], !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/voicebridge")
+    }()
     static var vocabularyURL: URL { dir.appendingPathComponent("vocabulary.txt") }
     static var replacementsURL: URL { dir.appendingPathComponent("replacements.txt") }
 
     static let support = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/VoiceBridge")
-    static var modelURL: URL { support.appendingPathComponent("ggml-small.en.bin") }
-
-    static var whisperCLI: URL? {
-        ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"]
-            .map(URL.init(fileURLWithPath:))
-            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
-    }
+    static var modelsDirectory: URL { support.appendingPathComponent("Models", isDirectory: true) }
+    static var asrDirectory: URL { modelsDirectory.appendingPathComponent(Repo.parakeetUltra.folderName) }
+    static var ctcDirectory: URL { modelsDirectory.appendingPathComponent(Repo.parakeetCtc110m.folderName) }
 
     // MARK: - Defaults written on first launch
 
     private static let defaultVocabulary = """
-    # Words fed to whisper as context before it transcribes. Proper nouns and jargon
-    # it would otherwise guess at belong here. This is the layer that turns
-    # "dellaplee" into "della-pli" and "Quinn" into "Qwen".
-    #
-    # ONLY LIST WORDS WHISPER GETS WRONG. Ordinary English it already handles —
-    # "checkpoint", "dataset", "attention", "benchmark" — costs budget and buys
-    # nothing. whisper truncates the prompt near 224 tokens and drops the overflow
-    # silently, so a bloated list quietly stops working.
-    #
-    # Check your budget:  VoiceBridge --status
-    # For one-off stragglers use replacements.txt, which has no length limit.
-    #
-    # Re-read on every transcription — no rebuild, no restart.
+    # Technical terms and proper names for Parakeet's acoustic vocabulary boosting.
+    # Comma-separated terms; optional category labels such as "Models:" are ignored.
+    # Add words the recognizer gets wrong. A focused list avoids false corrections.
+    # "Qwen <- Juan, Coin" adds contextual aliases, without globally replacing those words.
+    # replacements.txt supplies unconditional aliases and final literal fix-ups.
+    # Re-read on every transcription — no rebuild, no restart, no prompt token limit.
 
     Cluster: della-pli, della, SLURM, sbatch, srun, squeue, scancel, sacct, salloc,
     A100, H100.
@@ -45,8 +51,10 @@ enum Config {
     Tools: tmux, conda, venv, uv, rsync, scp, JSONL, YAML, TOML, stdout, stderr,
     Codex.
 
-    Models: Olmo, Qwen, Llama, Mistral, Mixtral, Gemma, DeepSeek, Phi, Falcon,
+    Models: Olmo, Qwen, Qwen3.5-9B, Qwen3-6B, Llama, Mistral, Mixtral, Gemma, DeepSeek, Phi, Falcon,
     Pythia, BERT, RoBERTa, DeBERTa, T5, CLIP.
+
+    Qwen <- Juan, Cuban, Bueno, Coin
 
     ML: PyTorch, CUDA, HuggingFace, safetensors, vLLM, LoRA, QLoRA, RLHF, DPO, PPO,
     tokenizer, embeddings, perplexity, logits, softmax, ablation, pretraining,
@@ -81,6 +89,12 @@ enum Config {
     hugging face => HuggingFace
     pie torch => PyTorch
     pi torch => PyTorch
+
+    # Additional pronunciations observed with Parakeet Ultra.
+    quin => Qwen
+    quint => Qwen
+    kuda => CUDA
+    dela plea => della-pli
     """
 
     static func bootstrap() {
@@ -95,23 +109,55 @@ enum Config {
         }
     }
 
-    /// Comment lines are stripped; the rest is collapsed into one priming string.
-    static func vocabularyPrompt() -> String {
+    static func vocabularyEntries() -> [VocabularyEntry] {
         let raw = (try? String(contentsOf: vocabularyURL, encoding: .utf8)) ?? defaultVocabulary
-        let body = raw.split(separator: "\n")
-            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
-            .joined(separator: " ")
-        return body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return parseVocabulary(raw, replacements: replacements())
     }
 
-    /// whisper truncates the initial prompt near 224 tokens and drops the overflow
-    /// silently, so an oversized vocabulary quietly stops working. This is a rough
-    /// estimate — whisper uses a GPT-2-style BPE, and ~3.5 characters per token errs
-    /// slightly high for technical jargon, which is the safe direction.
-    static let promptTokenLimit = 224
-
-    static func approximateTokenCount(_ text: String) -> Int {
-        max(1, Int((Double(text.count) / 3.5).rounded()))
+    /// Preserve the existing category/comma format while giving the acoustic
+    /// rescorer individual terms, canonical spellings, and pronunciation aliases.
+    static func parseVocabulary(_ raw: String, replacements: [(String, String)]) -> [VocabularyEntry] {
+        var order: [String] = []
+        var names: [String: String] = [:]
+        var scoped: [String: [String]] = [:]
+        func add(_ name: String, scopedAliases: [String] = []) {
+            var term = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if term.hasSuffix(".") { term.removeLast() }
+            guard !term.isEmpty else { return }
+            let key = term.lowercased()
+            if names[key] == nil { names[key] = term; order.append(key) }
+            scoped[key, default: []].append(contentsOf: scopedAliases)
+        }
+        for line in raw.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
+            let aliasParts = trimmed.components(separatedBy: "<-")
+            if aliasParts.count == 2 {
+                let aliases = aliasParts[1].split(separator: ",").map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }.filter { !$0.isEmpty }
+                add(aliasParts[0], scopedAliases: aliases)
+                continue
+            }
+            let body = trimmed.replacingOccurrences(of: #"^[A-Za-z ]+:\s+"#, with: "",
+                                                      options: .regularExpression)
+            for part in body.split(separator: ",") { add(String(part)) }
+        }
+        return order.compactMap { key in
+            guard let term = names[key] else { return nil }
+            var seen = Set<String>()
+            let aliases = replacements.compactMap { from, to -> String? in
+                guard to.caseInsensitiveCompare(term) == .orderedSame,
+                      from.caseInsensitiveCompare(term) != .orderedSame,
+                      seen.insert(from.lowercased()).inserted else { return nil }
+                return from
+            }
+            var scopedSeen = Set<String>()
+            let contextual = (scoped[key] ?? []).filter {
+                $0.caseInsensitiveCompare(term) != .orderedSame && scopedSeen.insert($0.lowercased()).inserted
+            }
+            return VocabularyEntry(text: term, aliases: aliases, scopedAliases: contextual)
+        }
     }
 
     static func replacements() -> [(String, String)] {
