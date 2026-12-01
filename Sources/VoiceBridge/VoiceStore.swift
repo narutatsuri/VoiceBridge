@@ -14,6 +14,7 @@ final class VoiceStore {
 
     func bootstrap() {
         Config.bootstrap()
+        Recorder.removeStaleRecordings()
         monitor.onTrigger = { [weak self] in self?.toggle() }
 
         guard DoubleTapMonitor.isTrusted else {
@@ -87,10 +88,16 @@ final class VoiceStore {
         }
     }
 
-    private func finish() {
+    /// `interrupted`: the capture stopped on its own (microphone disconnected);
+    /// transcribe whatever was recorded up to that point.
+    private func finish(interrupted: Bool = false) {
         stopMetering()
         guard let wav = recorder.stop() else {
-            HUD.shared.hide()               // too short to be speech
+            if interrupted {
+                fail("The microphone stopped recording.", symbol: "mic.slash.fill")
+            } else {
+                HUD.shared.hide()           // too short to be speech
+            }
             return
         }
         busy = true
@@ -158,6 +165,8 @@ final class VoiceStore {
         let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.recorder.isRecording else { return }
+                // Without this the HUD froze on "Listening…" after a disconnect.
+                if self.recorder.stoppedOnItsOwn { return self.finish(interrupted: true) }
                 HUD.shared.show(.init(
                     symbol: "mic.fill",
                     text: String(format: "Listening… %.0fs", self.recorder.elapsed),

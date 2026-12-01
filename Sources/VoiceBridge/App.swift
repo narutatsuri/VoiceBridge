@@ -270,6 +270,43 @@ enum Main {
               Transcriber.polish("mistrial7B and mistrialism", vocabulary: [VocabularyEntry(text: "Mistral", aliases: [])],
                                  replacements: [("mistrial", "Mistral")]) == "Mistral7B and mistrialism")
 
+        // A microphone that stops on its own leaves an open session: the next
+        // double-tap must finish it, and no temp WAV may be left behind.
+        MainActor.assumeIsolated {
+            final class FakeCapture: AudioCapture {
+                var isRecording = true
+                var currentTime: TimeInterval = 2
+                var level: Double { 0 }
+                init(_ url: URL) { FileManager.default.createFile(atPath: url.path, contents: Data([0])) }
+                func stop() { isRecording = false; currentTime = 0 }
+            }
+            let fm = FileManager.default
+            let dir = fm.temporaryDirectory.appendingPathComponent("voicebridge-selftest-\(UUID().uuidString)")
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: dir) }
+            var captures: [FakeCapture] = []
+            let recorder = Recorder(directory: dir) { url in
+                let c = FakeCapture(url); captures.append(c); return c
+            }
+            func files() -> Int { ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).count }
+            try? recorder.start()
+            _ = recorder.elapsed                 // the meter polls while live
+            captures.last?.stop()                // microphone disconnected
+            check("dropped microphone leaves the session open for the next double-tap",
+                  recorder.isRecording && recorder.stoppedOnItsOwn)
+            try? recorder.start()                // what the next double-tap used to do
+            check("starting over a dropped session deletes its temp WAV", files() == 1, "\(files()) file(s)")
+            captures.last?.isRecording = true
+            _ = recorder.elapsed
+            captures.last?.stop()
+            let wav = recorder.stop()
+            check("a dropped session still yields what was recorded", wav.map { fm.fileExists(atPath: $0.path) } == true)
+            if let wav { try? fm.removeItem(at: wav) }
+            try? recorder.start()
+            recorder.cancel()
+            check("cancel deletes the temp WAV", files() == 0, "\(files()) file(s)")
+        }
+
         // A booster that fails after recognition must not lose the transcript,
         // must report once, and must be retried rather than cached as failed.
         struct BoosterDown: Error {}
