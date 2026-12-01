@@ -2,6 +2,15 @@
 
 All releases of VoiceBridge. Versions follow semver; each is a git tag and a GitHub release.
 
+## 2.0.1 — 2026-12-01
+
+- Ordinary sentences are no longer turned into model names: "I met Juan 2 days ago" stays as spoken instead of becoming "Qwen2 days ago".
+- Vocabulary terms that are ordinary words or names (CLIP, BERT) are no longer capitalised everywhere they appear, and terms such as C++ and .NET are now recognised.
+- If vocabulary boosting cannot start, your words are still typed (without boosting) and the problem is reported once, instead of the transcript being lost.
+- If the microphone disconnects mid-recording, VoiceBridge transcribes what it heard instead of freezing on "Listening…", and no temporary recordings are left behind.
+- A quick Control tap followed by ⌃C, ⌃B or ⌃-click no longer starts dictation; the double tap now completes when you let go of Control.
+- Typing into iTerm2 no longer freezes the hotkey and on-screen status while iTerm2 (or its permission prompt) responds.
+
 ## 2.0.0 — 2026-11-13
 
 - Transcribe with Parakeet on the Neural Engine instead of whisper-cli
