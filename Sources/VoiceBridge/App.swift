@@ -183,6 +183,22 @@ enum Main {
         check("technical normalization preserves longer words and ordinary words",
               Transcriber.polish("The queen can queue tmuxinator.", vocabulary: canonical)
                 == "The queen can queue tmuxinator.")
+        // Terms that are ordinary words or names are not recased wherever they occur.
+        let acronyms = [VocabularyEntry(text: "CLIP", aliases: []), VocabularyEntry(text: "BERT", aliases: []),
+                        VocabularyEntry(text: "CUDA", aliases: []), VocabularyEntry(text: "tmux", aliases: [])]
+        check("ordinary words in the vocabulary are not recased",
+              Transcriber.polish("Clip the audio and ask Bert.", vocabulary: acronyms, replacements: [])
+                == "Clip the audio and ask Bert.")
+        check("non-word terms are still recased",
+              Transcriber.polish("Run cuda in TMUX.", vocabulary: acronyms, replacements: [])
+                == "Run CUDA in tmux.")
+        check("a lowercase term keeps its sentence-initial capital",
+              Transcriber.polish("Tmux is open.", vocabulary: acronyms, replacements: [])
+                == "Tmux is open.")
+        let symbols = [VocabularyEntry(text: "C++", aliases: []), VocabularyEntry(text: ".NET", aliases: [])]
+        check("terms with symbols at their edges are matched",
+              Transcriber.polish("Write c++ and .net code, not abc++.", vocabulary: symbols, replacements: [])
+                == "Write C++ and .NET code, not abc++.")
         check("technical spellings are literal replacement text",
               Transcriber.polish("model$1", vocabulary: [VocabularyEntry(text: "Model$1", aliases: [])]) == "Model$1")
 

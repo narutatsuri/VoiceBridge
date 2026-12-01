@@ -36,6 +36,33 @@ enum Transcriber {
         return false
     }
 
+    /// Vocabulary terms that are plain English words or names (CLIP, BERT, Llama,
+    /// Falcon) are not recased wherever they occur: "Clip the audio and ask Bert"
+    /// is ordinary speech. The acoustic booster still writes the canonical
+    /// spelling when it picks the term from the audio. Uses the system word lists.
+    static func isOrdinaryWord(_ term: String) -> Bool {
+        term.allSatisfy(\.isLetter) && ordinaryWords.contains(term.lowercased())
+    }
+
+    private static let ordinaryWords: Set<String> = {
+        var words = Set<String>()
+        for path in ["/usr/share/dict/words", "/usr/share/dict/propernames"] {
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+            for line in text.split(whereSeparator: \.isNewline) { words.insert(line.lowercased()) }
+        }
+        return words
+    }()
+
+    private static func rewrite(_ pattern: String, in text: String, transform: (String) -> String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return text }
+        let original = text as NSString
+        let output = NSMutableString(string: text)
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: original.length)).reversed() {
+            output.replaceCharacters(in: match.range, with: transform(original.substring(with: match.range)))
+        }
+        return output as String
+    }
+
     /// Square-bracket sound captions are not dictation, regardless of their
     /// case or wording. Preserve ordinary parenthetical speech and user fix-ups.
     static func polish(_ raw: String, vocabulary: [VocabularyEntry]? = nil,
@@ -61,12 +88,20 @@ enum Transcriber {
             s = s.replacingOccurrences(of: pattern, with: NSRegularExpression.escapedTemplate(for: to),
                                        options: [.regularExpression, .caseInsensitive])
         }
-        for entry in entries.sorted(by: { $0.text.count > $1.text.count }) {
-            let pattern = #"\b"# + NSRegularExpression.escapedPattern(for: entry.text) + #"(?=\b|[0-9])"#
-            s = s.replacingOccurrences(of: pattern, with: NSRegularExpression.escapedTemplate(for: entry.text),
-                                       options: [.regularExpression, .caseInsensitive])
+        for entry in entries.sorted(by: { $0.text.count > $1.text.count }) where !isOrdinaryWord(entry.text) {
+            // Lookarounds instead of \b, so terms that begin or end with a symbol
+            // (C++, .NET) still match; digits may follow, as in qwen3.
+            let pattern = #"(?<![\p{L}\p{N}_])"# + NSRegularExpression.escapedPattern(for: entry.text)
+                + #"(?![\p{L}_])"#
+            let canonical = entry.text
+            let lowercaseTerm = canonical == canonical.lowercased()
+            s = rewrite(pattern, in: s) { spoken in
+                // "Tmux is…" is sentence capitalisation, not a misspelling.
+                if lowercaseTerm, spoken.dropFirst() == spoken.lowercased().dropFirst() { return spoken }
+                return canonical
+            }
         }
-        return s.replacingOccurrences(of: #"\s+([,.;:!?])"#, with: "$1", options: .regularExpression)
+        return s.replacingOccurrences(of: #"\s+([,.;:!?])(?![\p{L}\p{N}])"#, with: "$1", options: .regularExpression)
                 .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
     }
