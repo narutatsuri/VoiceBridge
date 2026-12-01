@@ -310,6 +310,28 @@ enum Main {
             check("cancel deletes the temp WAV", files() == 0, "\(files()) file(s)")
         }
 
+        // iTerm2 delivery shells out to osascript, which can block for as long as
+        // an Automation prompt is open. The main thread must keep running.
+        var mainTicks = 0, scriptDone = false
+        let ticker = Timer(timeInterval: 0.01, repeats: true) { _ in mainTicks += 1 }
+        RunLoop.main.add(ticker, forMode: .common)
+        // A stub stands in for osascript: it takes 0.5 s and touches no app.
+        let stub = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voicebridge-selftest-osascript-\(UUID().uuidString)")
+        try? "#!/bin/sh\nsleep 0.5\n".write(to: stub, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        Task { @MainActor in
+            // Called from the main actor, exactly as VoiceStore.deliver does.
+            try? await Delivery.sendToITerm("selftest", submit: false, osascript: stub.path)
+            scriptDone = true
+        }
+        let scriptDeadline = Date().addingTimeInterval(5)
+        while !scriptDone, Date() < scriptDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        ticker.invalidate()
+        try? FileManager.default.removeItem(at: stub)   // selfTest exits; defer would not run
+        check("iTerm2 delivery does not block the main thread", scriptDone && mainTicks >= 20,
+              "\(mainTicks) main-thread ticks during a 0.5 s script")
+
         // A booster that fails after recognition must not lose the transcript,
         // must report once, and must be retried rather than cached as failed.
         struct BoosterDown: Error {}

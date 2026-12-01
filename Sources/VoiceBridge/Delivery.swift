@@ -12,10 +12,10 @@ enum DeliveryTarget: String, CaseIterable {
 }
 
 enum Delivery {
-    static func send(_ text: String, submit: Bool) throws {
+    static func send(_ text: String, submit: Bool) async throws {
         switch Prefs.target {
-        case .focused: try sendToFocusedApp(text, submit: submit)
-        case .iterm: try sendToITerm(text, submit: submit)
+        case .focused: try await MainActor.run { try sendToFocusedApp(text, submit: submit) }
+        case .iterm: try await sendToITerm(text, submit: submit)
         }
     }
 
@@ -94,7 +94,9 @@ enum Delivery {
     /// iTerm2's own scripting command, documented as "send text as though it was
     /// typed". Needs Automation permission rather than Accessibility, and targets
     /// iTerm2 whether or not it is frontmost.
-    static func sendToITerm(_ text: String, submit: Bool) throws {
+    /// `osascript` is replaceable only so --selftest can use a stub.
+    static func sendToITerm(_ text: String, submit: Bool,
+                            osascript: String = "/usr/bin/osascript") async throws {
         let script = """
         on run argv
           tell application "iTerm2"
@@ -110,28 +112,42 @@ enum Delivery {
             .appendingPathComponent("voicebridge-send.applescript")
         try script.write(to: url, atomically: true, encoding: .utf8)
 
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         // The transcript travels via argv, so quotes and backslashes inside it
         // need no escaping.
-        p.arguments = [url.path, text]
-        let err = Pipe()
-        p.standardError = err
-        p.standardOutput = Pipe()
-
-        try p.run()
-        let errData = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-
-        guard p.terminationStatus == 0 else {
-            var msg = (String(data: errData, encoding: .utf8) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        let (status, stderr) = try await run(osascript, [url.path, text])
+        guard status == 0 else {
+            var msg = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             if msg.contains("-1743") || msg.lowercased().contains("not allowed") {
                 msg = "Allow VoiceBridge to control iTerm2 in System Settings › Privacy & Security › Automation."
             } else if msg.contains("-1728") {
                 msg = "No iTerm2 window is open."
             }
-            throw VBError.message(msg.isEmpty ? "osascript failed (\(p.terminationStatus))" : msg)
+            throw VBError.message(msg.isEmpty ? "osascript failed (\(status))" : msg)
+        }
+    }
+
+    /// Runs a process to completion on a background queue. osascript can block
+    /// for as long as the first Automation prompt stays open; doing that on the
+    /// main thread froze the hotkey monitor and the HUD. Callers on the main
+    /// actor resume there when it finishes.
+    static func run(_ executable: String, _ arguments: [String]) async throws -> (status: Int32, stderr: String) {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: executable)
+                p.arguments = arguments
+                let err = Pipe()
+                p.standardError = err
+                p.standardOutput = FileHandle.nullDevice
+                do {
+                    try p.run()
+                    let errData = err.fileHandleForReading.readDataToEndOfFile()
+                    p.waitUntilExit()
+                    continuation.resume(returning: (p.terminationStatus, String(decoding: errData, as: UTF8.self)))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
     }
 }
