@@ -8,13 +8,16 @@ final class DoubleTapMonitor {
     private var flagsMonitor: Any?
     private var keyMonitor: Any?
 
+    /// When the last clean tap was released.
     private var lastTapAt: Date?
     private var isDown = false
-    /// Set when a real key is pressed while the modifier is held, which means the
-    /// user was typing a chord like ⌃C rather than tapping.
+    private var pressedAt: Date?
+    /// Set when a real key, a mouse button or another modifier is pressed while
+    /// the modifier is held, which means a chord like ⌃C or ⌃-click, not a tap.
     private var wasChord = false
 
-    /// Two taps must land inside this window to count.
+    /// Two tap releases must land inside this window, and a tap must be released
+    /// within it too.
     private let window: TimeInterval = 0.45
     private let flag: NSEvent.ModifierFlags
 
@@ -37,14 +40,18 @@ final class DoubleTapMonitor {
         flagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             self?.handle(event)
         }
-        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] _ in
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
             self?.noteKeyPress()
         }
     }
 
-    /// A real key pressed while the modifier is held means this was a chord.
+    /// Any key or mouse press. While the modifier is held it makes this a chord;
+    /// between the two taps it means they were not a double tap.
     func noteKeyPress() {
         if isDown { wasChord = true }
+        lastTapAt = nil
     }
 
     func stop() {
@@ -58,7 +65,9 @@ final class DoubleTapMonitor {
     }
 
     /// The state transition, kept free of NSEvent so it can be driven directly.
-    /// Returns true when this transition completes a double tap.
+    /// Returns true when this transition completes a double tap. That is decided
+    /// on the second *release*, not the second press, so a ⌃C or ⌃-click typed
+    /// right after a tap is seen as a chord before anything fires.
     @discardableResult
     func process(flags rawFlags: NSEvent.ModifierFlags, at now: Date) -> Bool {
         let flags = rawFlags.intersection(.deviceIndependentFlagsMask)
@@ -68,9 +77,19 @@ final class DoubleTapMonitor {
 
         if down, !isDown {
             isDown = true
-            wasChord = false
+            pressedAt = now
             // A tap combined with another modifier isn't a tap.
-            guard !othersHeld else { lastTapAt = nil; return false }
+            wasChord = othersHeld
+            return false
+        }
+        if down {
+            if othersHeld { wasChord = true }
+            return false
+        }
+        if isDown {
+            isDown = false
+            let held = pressedAt.map { now.timeIntervalSince($0) } ?? .infinity
+            guard !wasChord, !othersHeld, held <= window else { lastTapAt = nil; return false }
             if let last = lastTapAt, now.timeIntervalSince(last) <= window {
                 lastTapAt = nil
                 return true
@@ -78,10 +97,8 @@ final class DoubleTapMonitor {
             lastTapAt = now
             return false
         }
-        if !down, isDown {
-            isDown = false
-            if wasChord { lastTapAt = nil }
-        }
+        // Another modifier pressed between the taps.
+        if othersHeld { lastTapAt = nil }
         return false
     }
 

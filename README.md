@@ -226,8 +226,11 @@ The HUD confirmation names the destination — "→ Visual Studio Code · <text>
 the quickest way to notice text going somewhere unexpected.
 
 **Chord rejection matters.** Typing `⌃C` must never start a recording.
-`DoubleTapMonitor` tracks a `wasChord` flag set by a `keyDown` monitor. Covered by
-`--selftest`; run it after touching that state machine.
+`DoubleTapMonitor` fires on the second Control *release*, not the second press, and
+only if no key or mouse button was pressed in between: a `keyDown`/`mouseDown`
+monitor sets a `wasChord` flag while Control is held and cancels a pending first tap
+otherwise. So a quick tap followed by ⌃C, ⌃B or ⌃-click is a chord, not a trigger.
+Covered by `--selftest`; run it after touching that state machine.
 
 **Never lose a transcript.** If delivery fails, the text goes to the clipboard and the
 HUD says so. Preserve that.

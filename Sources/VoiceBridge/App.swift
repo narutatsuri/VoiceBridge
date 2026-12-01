@@ -130,40 +130,43 @@ enum Main {
         let none = NSEvent.ModifierFlags()
         func at(_ s: Double) -> Date { t.addingTimeInterval(s) }
 
-        var m = DoubleTapMonitor(flag: .control)
-        m.process(flags: ctrl, at: at(0))
-        m.process(flags: none, at: at(0.05))
-        check("quick double tap fires", m.process(flags: ctrl, at: at(0.20)))
-
-        m = DoubleTapMonitor(flag: .control)
-        m.process(flags: ctrl, at: at(0))
-        m.process(flags: none, at: at(0.05))
-        check("slow double tap ignored", !m.process(flags: ctrl, at: at(1.0)))
-
-        // Typing ⌃C must never be mistaken for a tap.
-        m = DoubleTapMonitor(flag: .control)
-        m.process(flags: ctrl, at: at(0))
-        m.noteKeyPress()
-        m.process(flags: none, at: at(0.05))
-        check("chord then tap ignored", !m.process(flags: ctrl, at: at(0.20)))
-
-        m = DoubleTapMonitor(flag: .control)
-        m.process(flags: [ctrl, .command], at: at(0))
-        m.process(flags: .command, at: at(0.05))
-        check("control+command ignored", !m.process(flags: [ctrl, .command], at: at(0.20)))
-
-        m = DoubleTapMonitor(flag: .control)
-        var fired = 0
-        for i in 0..<3 {
-            if m.process(flags: ctrl, at: at(Double(i) * 0.15)) { fired += 1 }
-            m.process(flags: none, at: at(Double(i) * 0.15 + 0.05))
+        // Event sequences: a modifier state at a time, or another key/mouse press.
+        enum Ev { case flags(NSEvent.ModifierFlags, Double), input }
+        func fired(_ events: [Ev]) -> [Double] {
+            let m = DoubleTapMonitor(flag: .control)
+            var when: [Double] = []
+            for e in events {
+                switch e {
+                case let .flags(f, s): if m.process(flags: f, at: at(s)) { when.append(s) }
+                case .input: m.noteKeyPress()
+                }
+            }
+            return when
         }
-        check("triple tap fires once", fired == 1, "fired \(fired)x")
-
-        // Held down without release is not two taps.
-        m = DoubleTapMonitor(flag: .control)
-        m.process(flags: ctrl, at: at(0))
-        check("held modifier does not repeat", !m.process(flags: ctrl, at: at(0.2)))
+        check("quick double tap fires on the second release",
+              fired([.flags(ctrl, 0), .flags(none, 0.05), .flags(ctrl, 0.20), .flags(none, 0.25)]) == [0.25])
+        check("slow double tap ignored",
+              fired([.flags(ctrl, 0), .flags(none, 0.05), .flags(ctrl, 1.0), .flags(none, 1.05)]).isEmpty)
+        // Typing ⌃C must never be mistaken for a tap.
+        check("chord then tap ignored",
+              fired([.flags(ctrl, 0), .input, .flags(none, 0.05), .flags(ctrl, 0.20), .flags(none, 0.25)]).isEmpty)
+        // A bare tap followed quickly by ⌃C / ⌃B (or ⌃-click) is a chord, not a double tap.
+        check("tap then Ctrl-C does not fire",
+              fired([.flags(ctrl, 0), .flags(none, 0.05), .flags(ctrl, 0.20), .input, .flags(none, 0.30)]).isEmpty)
+        check("tap then Ctrl-click does not fire",
+              fired([.flags(ctrl, 0), .flags(none, 0.05), .flags(ctrl, 0.15), .input, .input, .flags(none, 0.40)]).isEmpty)
+        check("a key typed between the taps cancels",
+              fired([.flags(ctrl, 0), .flags(none, 0.05), .input, .flags(ctrl, 0.20), .flags(none, 0.25)]).isEmpty)
+        check("control+command ignored",
+              fired([.flags([ctrl, .command], 0), .flags(.command, 0.05),
+                     .flags([ctrl, .command], 0.20), .flags(.command, 0.25)]).isEmpty)
+        check("triple tap fires once",
+              fired((0..<3).flatMap { i in [Ev.flags(ctrl, Double(i) * 0.15), .flags(none, Double(i) * 0.15 + 0.05)] })
+                .count == 1)
+        // Held down without release is not two taps, nor is a long hold a tap.
+        check("held modifier does not repeat", fired([.flags(ctrl, 0), .flags(ctrl, 0.2)]).isEmpty)
+        check("long hold is not a tap",
+              fired([.flags(ctrl, 0), .flags(none, 1.0), .flags(ctrl, 1.1), .flags(none, 1.15)]).isEmpty)
 
         check("lowercase typing caption discarded", Transcriber.polish("[typing]").isEmpty)
         check("mixed-case sound captions discarded",
