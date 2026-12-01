@@ -7,3 +7,4 @@ build/
 # build.sh prepares them if missing; weights must never enter the repo.
 models/
 *.bin
+._*
