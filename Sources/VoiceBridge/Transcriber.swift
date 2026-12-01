@@ -2,16 +2,18 @@ import Foundation
 import AVFoundation
 
 enum Transcriber {
-    static func prepare() async throws {
+    /// Returns a warning when dictation is ready but vocabulary boosting is not.
+    @discardableResult
+    static func prepare() async throws -> String? {
         try await SpeechEngine.shared.prepare()
     }
 
-    static func transcribe(_ wav: URL, raw: Bool = false) async throws -> String {
+    static func transcribe(_ wav: URL, raw: Bool = false) async throws -> SpeechEngine.Recognition {
         // A disconnected / hardware-muted microphone can still yield a valid WAV.
         // Skip transcription entirely for digital silence.
-        guard try hasSignal(wav) else { return "" }
-        let text = try await SpeechEngine.shared.transcribe(wav, boostVocabulary: !raw)
-        return raw ? text : polish(text)
+        guard try hasSignal(wav) else { return .init(text: "") }
+        let result = try await SpeechEngine.shared.transcribe(wav, boostVocabulary: !raw)
+        return raw ? result : .init(text: polish(result.text), warning: result.warning)
     }
 
     /// Reject only an effectively flat input. Speech detection belongs to Silero,

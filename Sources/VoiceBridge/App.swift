@@ -30,7 +30,7 @@ enum Main {
         if args.contains("--prepare-models") {
             Config.bootstrap()
             runAsync {
-                try await Transcriber.prepare()
+                if let warning = try await Transcriber.prepare() { throw VBError.message(warning) }
                 print("Parakeet Ultra, speech detection, and technical vocabulary are ready.")
             }
         }
@@ -44,7 +44,11 @@ enum Main {
                 if timing { try await Transcriber.prepare() }
                 for path in paths {
                     let start = Date()
-                    let text = try await Transcriber.transcribe(URL(fileURLWithPath: path), raw: raw)
+                    let result = try await Transcriber.transcribe(URL(fileURLWithPath: path), raw: raw)
+                    if let warning = result.warning {
+                        FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
+                    }
+                    let text = result.text
                     if timing {
                         let data = try JSONSerialization.data(withJSONObject: [
                             "file": path, "text": text, "seconds": Date().timeIntervalSince(start)
@@ -102,6 +106,15 @@ enum Main {
             catch { print("error: \(error.localizedDescription)"); exit(1) }
         }
         dispatchMain()
+    }
+
+    /// Runs async test code to completion from the synchronous self-test.
+    private static func waitFor<T>(_ work: @escaping () async -> T) -> T {
+        var result: T?
+        let done = DispatchSemaphore(value: 0)
+        Task.detached { result = await work(); done.signal() }
+        done.wait()
+        return result!
     }
 
     /// Checks hotkey detection and transcript cleanup without microphone access
@@ -256,6 +269,29 @@ enum Main {
         check("technical alias attached to a version is corrected without changing longer words",
               Transcriber.polish("mistrial7B and mistrialism", vocabulary: [VocabularyEntry(text: "Mistral", aliases: [])],
                                  replacements: [("mistrial", "Mistral")]) == "Mistral7B and mistrialism")
+
+        // A booster that fails after recognition must not lose the transcript,
+        // must report once, and must be retried rather than cached as failed.
+        struct BoosterDown: Error {}
+        let boosterResults: [SpeechEngine.Recognition?] = waitFor {
+            let cache = BoosterCache<String>()
+            var builds = 0
+            let entries = [VocabularyEntry(text: "Qwen", aliases: [])]
+            var out: [SpeechEngine.Recognition?] = []
+            for healthy in [false, false, true] {
+                out.append(try? await SpeechEngine.boost("raw text", entries: entries, cache: cache,
+                    build: { _ in builds += 1; if healthy { return "session" }; throw BoosterDown() },
+                    rescore: { _ in "boosted text" }))
+            }
+            return out + [builds == 3 ? .init(text: "") : nil]
+        }
+        check("booster failure still delivers the transcript",
+              boosterResults[0]?.text == "raw text" && boosterResults[0]?.warning != nil,
+              "\(String(describing: boosterResults[0]))")
+        check("booster failure is reported once",
+              boosterResults[1]?.text == "raw text" && boosterResults[1]?.warning == nil)
+        check("booster failure is retried, not cached",
+              boosterResults[2]?.text == "boosted text" && boosterResults[3] != nil)
 
         print(fails == 0 ? "\nALL PASS" : "\n\(fails) FAILURE(S)")
         exit(fails == 0 ? 0 : 1)

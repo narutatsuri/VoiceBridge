@@ -50,8 +50,11 @@ final class VoiceStore {
                               tint: .secondary, level: nil))
         Task {
             do {
-                try await Transcriber.prepare()
+                let warning = try await Transcriber.prepare()
                 guard !recorder.isRecording, !busy else { return }
+                if let warning {
+                    return fail("Ready — double-tap Control. \(warning)")
+                }
                 HUD.shared.show(.init(symbol: "mic", text: "Ready — double-tap Control",
                                       tint: .secondary, level: nil), hideAfter: 2.5)
             } catch {
@@ -100,13 +103,13 @@ final class VoiceStore {
                 try? FileManager.default.removeItem(at: wav)
             }
             do {
-                let text = try await Transcriber.transcribe(wav)
-                guard !text.isEmpty else {
+                let result = try await Transcriber.transcribe(wav)
+                guard !result.text.isEmpty else {
                     HUD.shared.show(.init(symbol: "mic.slash", text: "No speech detected",
                                           tint: .secondary, level: nil), hideAfter: 1.8)
                     return
                 }
-                deliver(text)
+                deliver(result.text, warning: result.warning)
             } catch let e as VBError {
                 fail(e.text)
             } catch {
@@ -115,15 +118,22 @@ final class VoiceStore {
         }
     }
 
-    private func deliver(_ text: String) {
+    private func deliver(_ text: String, warning: String? = nil) {
         // Read before posting, so the confirmation names where it actually went —
         // the fastest way to notice it landed somewhere unexpected.
         let destination = Prefs.target == .iterm ? "iTerm2" : Delivery.frontmostAppName
         do {
             try Delivery.send(text, submit: Prefs.autoSubmit)
-            HUD.shared.show(.init(symbol: "checkmark.circle.fill",
-                                  text: "→ \(destination)  ·  \(text)",
-                                  tint: .green, level: nil), hideAfter: 1.8)
+            if let warning {
+                // Delivered, but say once why technical terms were not boosted.
+                HUD.shared.show(.init(symbol: "exclamationmark.triangle.fill",
+                                      text: "→ \(destination)  ·  \(text)  —  \(warning)",
+                                      tint: .orange, level: nil), hideAfter: 6)
+            } else {
+                HUD.shared.show(.init(symbol: "checkmark.circle.fill",
+                                      text: "→ \(destination)  ·  \(text)",
+                                      tint: .green, level: nil), hideAfter: 1.8)
+            }
         } catch let e as VBError {
             // Never lose the words — park them somewhere recoverable.
             NSPasteboard.general.clearContents()
