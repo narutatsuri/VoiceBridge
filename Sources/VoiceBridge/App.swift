@@ -217,7 +217,21 @@ enum Main {
             ("Bueno, let's start.", "Bueno, let's start."),
             ("When can the queen queue the job?", "When can the queen queue the job?"),
             ("Coin 3.5 8 billion", "Qwen3.5 8 billion"),
-            ("Qwen3.5-0.9B", "Qwen3.5-0.9B")
+            ("Qwen3.5-0.9B", "Qwen3.5-0.9B"),
+            // An alias followed by a bare small integer and an ordinary word is
+            // not a model: only a version/size shape or model context makes it one.
+            ("I met Juan 2 days ago.", "I met Juan 2 days ago."),
+            ("I found a coin 5 minutes ago.", "I found a coin 5 minutes ago."),
+            ("I met Juan 3 days ago.", "I met Juan 3 days ago."),
+            ("Juan three days later.", "Juan three days later."),
+            ("Coin 2.5 is out.", "Qwen2.5 is out."),
+            ("Juan 2 7B", "Qwen2 7B"),
+            ("Juan 2 instruct", "Qwen2 instruct"),
+            ("Juan 2-instruct", "Qwen2-instruct"),
+            ("Juan2 is fast.", "Qwen2 is fast."),
+            ("Load Juan 2 weights.", "Load Qwen2 weights."),
+            ("Compare Juan 2 with Llama 3.", "Compare Qwen2 with Llama 3."),
+            ("Juan three, six billion", "Qwen3-6B")
         ]
         for (input, expected) in modelCases {
             let actual = ModelNames.normalize(input, vocabulary: modelVocabulary)

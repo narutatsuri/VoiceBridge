@@ -47,16 +47,23 @@ enum ModelNames {
                     + #"[\s,;:_-]*"# + size + #"\s*"# + unit + #"(?!\w)"#
                 output = replace(pattern, in: output, with: reference.name)
             }
-            // An alias immediately followed by a version is a model reference.
-            output = rewrite(#"(?<!\w)(?:"# + names + #")[\s_-]*([0-9]+(?:\s*\.\s*[0-9]+)*)(?!\w)"#,
+            // An alias followed by a version is a model reference only when the
+            // version looks like one: "Juan 2 days ago" is not Qwen2.
+            output = rewrite(#"(?<!\w)(?:"# + names + #")([\s_-]*)([0-9]+(?:\s*\.\s*[0-9]+)*)(?!\w)"#,
                              in: output) { match, original in
-                let version = original.substring(with: match.range(at: 1))
+                let version = original.substring(with: match.range(at: 2))
                     .replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+                guard looksLikeModelVersion(match, in: original, decimal: version.contains(".")) else {
+                    return original.substring(with: match.range)
+                }
                 return family + version
             }
             for reference in familyReferences {
-                output = replace(#"(?<!\w)(?:"# + names + #")[\s_-]*"# + numberPattern(reference.version)
-                                 + #"(?!\w)"#, in: output, with: family + reference.version)
+                output = rewrite(#"(?<!\w)(?:"# + names + #")([\s_-]*)"# + numberPattern(reference.version)
+                                 + #"(?!\w)"#, in: output) { match, original in
+                    looksLikeModelVersion(match, in: original, decimal: reference.version.contains("."))
+                        ? family + reference.version : original.substring(with: match.range)
+                }
             }
             let identifier = NSRegularExpression.escapedPattern(for: family)
                 + #"[0-9]+(?:\.[0-9]+)*(?:-[0-9]+(?:\.[0-9]+)?[BM])?"#
@@ -73,7 +80,6 @@ enum ModelNames {
                 var result = replace(#"(?<!\w)(?:"# + names
                     + #")(?=\s+(?:tokenizers?|checkpoints?|GGUF|safetensors|instruct|coder)\b)"#,
                     in: sentence, with: family)
-                let technical = #"\b(?:LLMs?|tokenizers?|checkpoints?|inference|PyTorch|CUDA|HuggingFace|DeepSeek|Llama|Olmo|Mistral)\b"#
                 let specificVerbs = #"load|download|deploy|benchmark|quantize|fine[\s-]?tune"#
                 let verbs = sentence.range(of: technical, options: [.regularExpression, .caseInsensitive]) == nil
                     ? specificVerbs : specificVerbs + "|use|try|run|compare|train"
@@ -85,6 +91,31 @@ enum ModelNames {
             }
         }
         return output
+    }
+
+    private static let technical = #"\b(?:LLMs?|tokenizers?|checkpoints?|inference|PyTorch|CUDA|HuggingFace|DeepSeek|Llama|Olmo|Mistral)\b"#
+
+    /// Whether "alias + number" (group 1 is the separator between them) names a
+    /// model. A decimal version (2.5), digits attached to the alias (Coin3), a
+    /// following size or variant (7B, -instruct, weights), or an integer closing
+    /// a clause in a technical sentence count. A bare integer followed by an
+    /// ordinary word — "I met Juan 2 days ago" — never does.
+    private static func looksLikeModelVersion(_ match: NSTextCheckingResult, in original: NSString,
+                                              decimal: Bool) -> Bool {
+        if decimal || match.range(at: 1).length == 0 { return true }
+        let tail = original.substring(from: NSMaxRange(match.range))
+        let sizeOrVariant = #"^[\s_-]*(?:(?:[0-9]+(?:\.[0-9]+)?|[a-z]+)\s*(?:billion|million)\b|[0-9]+(?:\.[0-9]+)?\s*[BM]\b|(?:instruct|coder|chat|base|vl|math|moe|models?|weights|checkpoints?|tokenizers?|gguf|safetensors)\b)"#
+        if tail.range(of: sizeOrVariant, options: [.regularExpression, .caseInsensitive]) != nil { return true }
+        // Otherwise the clause must end here, inside a sentence about models.
+        let endsClause = #"^\s*(?:$|[.,;:!?)]|(?:and|or|vs|versus|with|than|against|on|in)\b)"#
+        guard tail.range(of: endsClause, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
+        let head = original.substring(to: match.range.location)
+        let sentenceStart = head.range(of: #"[.!?\n]\s"#, options: [.regularExpression, .backwards])?.upperBound
+            ?? head.startIndex
+        let sentenceEnd = tail.range(of: #"[.!?\n](?:\s|$)"#, options: .regularExpression)?.lowerBound
+            ?? tail.endIndex
+        let sentence = String(head[sentenceStart...]) + String(tail[..<sentenceEnd])
+        return sentence.range(of: technical + #"|\bmodels?\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     private static func numberPattern(_ number: String) -> String {
