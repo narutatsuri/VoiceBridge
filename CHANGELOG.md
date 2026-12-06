@@ -2,6 +2,11 @@
 
 All releases of VoiceBridge. Versions follow semver; each is a git tag and a GitHub release.
 
+## 2.0.2 — 2026-12-06
+
+- The default vocabulary written on first launch no longer includes a personal cluster host name. An existing `~/.config/voicebridge` is untouched.
+- README no longer carries personal machine details.
+
 ## 2.0.1 — 2026-12-01
 
 - Ordinary sentences are no longer turned into model names: "I met Juan 2 days ago" stays as spoken instead of becoming "Qwen2 days ago".
