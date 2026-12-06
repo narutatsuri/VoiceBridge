@@ -45,7 +45,7 @@ enum Config {
     # replacements.txt supplies unconditional aliases and final literal fix-ups.
     # Re-read on every transcription — no rebuild, no restart, no prompt token limit.
 
-    Cluster: della-pli, della, SLURM, sbatch, srun, squeue, scancel, sacct, salloc,
+    Cluster: SLURM, sbatch, srun, squeue, scancel, sacct, salloc,
     A100, H100.
 
     Tools: tmux, conda, venv, uv, rsync, scp, JSONL, YAML, TOML, stdout, stderr,
@@ -71,9 +71,6 @@ enum Config {
     tea mux => tmux
     t mux => tmux
     TX => tmux
-    della plea => della-pli
-    della ply => della-pli
-    della p l i => della-pli
 
     # Model names — errors actually observed from whisper, kept as a safety net
     # for when the audio is noisy or the vocabulary prompt gets crowded out.
@@ -94,7 +91,6 @@ enum Config {
     quin => Qwen
     quint => Qwen
     kuda => CUDA
-    dela plea => della-pli
     """
 
     static func bootstrap() {
