@@ -8,8 +8,8 @@ Built 2026-07-30. No menu bar icon, no Dock tile; it behaves like Dictation.
 
 ## The problem it solves
 
-Claude Code runs on `della-pli`, which has no microphone, so voice input has to happen
-locally and only *text* crosses the wire. macOS Dictation can do that — it types into
+When Claude Code runs on a remote server, which has no microphone, voice input has
+to happen locally and only *text* crosses the wire. macOS Dictation can do that — it types into
 the focused terminal — but it mangles technical vocabulary, most notably rendering
 `tmux` as `TX`.
 
@@ -108,8 +108,8 @@ add a rule to `replacements.txt`.
 ### Technical terms and pronunciation aliases
 
 The term list is re-read for every utterance, with no Whisper prompt token limit.
-Keep it focused: names such as `Qwen`, `Olmo`, `tmux`, `sbatch`, and `della-pli`
-belong here. Category labels are ignored, duplicates are removed, and canonical
+Keep it focused: names such as `Qwen`, `Olmo`, `tmux`, `sbatch`, and your own
+host names belong here. Category labels are ignored, duplicates are removed, and canonical
 spelling is retained.
 
 For a recurring pronunciation error, add a fix-up such as `Quinn => Qwen`.
@@ -243,14 +243,14 @@ permission-free Carbon hotkey API), **Microphone**, and **Automation → iTerm2*
 Checked the real Parakeet Ultra + CTC + VAD pipeline on 14 file cases: technical
 phrases, ordinary speech, a short reply, a longer paragraph, quiet/padded/resampled
 speech, silence, noise, and simulated typing. Qwen (including 2.5/3), Olmo,
-DeepSeek, PyTorch, CUDA, HuggingFace, tmux, sbatch, and della-pli were preserved
+DeepSeek, PyTorch, CUDA, HuggingFace, tmux, sbatch, and a cluster host name were preserved
 after boosting and the editable fix-ups. “Queen” was not changed into “Qwen.”
 
-Warm per-utterance time on this Apple M5 / 24 GiB Mac was about 0.04–0.22 s for
+Warm per-utterance time on an Apple silicon Mac was about 0.04–0.22 s for
 speech clips up to 17 s, including VAD, rescoring, and final cleanup; model loading
 is excluded. Twenty-one self-checks cover hotkeys, cleanup, and vocabulary parsing.
 The speech fixtures used system TTS, so these checks do not establish accuracy
-for the user's voice. One ordinary homophone remained wrong: “queue the next job”
+for a real voice. One ordinary homophone remained wrong: “queue the next job”
 became “cue the next job.” No global cue/queue replacement was added.
 
 ### Qwen recognition follow-up
@@ -265,6 +265,6 @@ Fourteen synthesized audio fixtures exercised the real recognition pipeline
 with an isolated config. The two complete identifiers came through correctly;
 spoken sentences about Juan, Cuban food, and coins were preserved, and silence /
 typing stayed empty. Synthetic bare “Juan” and “Bueno” were heard as “One” and
-“We know”, illustrating why a system voice does not validate the user's actual
+“We know”, illustrating why a system voice does not validate a real speaker's
 pronunciation. No broad one/when/we-know replacement was added. The fix corrects
-the user's observed output forms; live voice feedback remains the final check.
+the observed output forms; live voice feedback remains the final check.
